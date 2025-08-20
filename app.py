@@ -1,34 +1,127 @@
-from flask import Flask, render_template, request, redirect, url_for
+from flask import Flask, render_template, request, redirect, url_for, session
 import numpy as np
 import pickle
-from flask_bootstrap import Bootstrap4
+import mysql.connector
+from mysql.connector import Error
+from os import getenv
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
 app = Flask(__name__)
-Bootstrap4(app)
+app.secret_key = os.getenv("FLASK_SECRET_KEY")
+
+# ---------------- MYSQL CONNECTION ----------------
+import pymysql
+
+def get_db_connection():
+    return pymysql.connect(
+        host=os.getenv("MYSQL_HOST"),
+        user=os.getenv("MYSQL_USER"),
+        password=os.getenv("MYSQL_PASSWORD"),
+        database=os.getenv("MYSQL_DATABASE"),
+        cursorclass=pymysql.cursors.DictCursor  # easier to use
+    )
+# ---------------- LOAD ML MODEL ----------------
 with open("modal/PCOSS.pkl", "rb") as f:
     loaded_model = pickle.load(f)
 
-loaded_model=pickle.load(open("modal/PCOSS.pkl",'rb'))
+
+# ---------------- HOME PAGE ----------------
+@app.route("/home")
+def home():
+    if "user" in session:
+        return render_template("index.html", user=session["user"])
+    else:
+        return redirect(url_for("index"))
 
 
+# ---------------- LOGIN/SIGNUP PAGE ----------------
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index_main.html")
 
 
+# ---------------- SIGNUP ----------------
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "POST":
+        username = request.form["username"]
+        email = request.form["email"]
+        password = request.form["password"]
+        confirm = request.form["confirm"]
+
+        if password != confirm:
+            return "Passwords do not match! <a href='/'>Go back</a>"
+
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+
+            # Check if user already exists
+            cursor.execute("SELECT * FROM users WHERE username=%s OR email=%s", (username, email))
+            existing = cursor.fetchone()
+            if existing:
+                return "User already exists! <a href='/'>Go back</a>"
+
+            # Insert new user
+            cursor.execute("INSERT INTO users (username, email, password) VALUES (%s, %s, %s)",
+                           (username, email, password))
+            conn.commit()
+            cursor.close()
+            conn.close()
+
+            session["user"] = username
+            return redirect(url_for("home"))
+
+        except Error as e:
+            return f"Database error: {e}"
+
+    return redirect(url_for("index"))
+
+
+# ---------------- SIGNIN ----------------
+@app.route("/signin", methods=["POST"])
+def signin():
+    username = request.form["username"]
+    password = request.form["password"]
+
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT * FROM users WHERE username=%s AND password=%s", (username, password))
+        user = cursor.fetchone()
+
+        cursor.close()
+        conn.close()
+
+        if user:
+            session["user"] = username
+            return redirect(url_for("home"))
+        else:
+            return "Invalid login! <a href='/'>Try again</a>"
+
+    except Error as e:
+        return f"Database error: {e}"
+
+
+# ---------------- LOGOUT ----------------
+@app.route("/logout")
+def logout():
+    session.pop("user", None)
+    return redirect(url_for("index"))
+
+
+# ---------------- EXISTING ROUTES ----------------
 @app.route("/test")
 def test():
     return render_template("test.html")
 
-
 @app.route("/remedy")
 def remedy():
     return render_template("remedy.html")
-
-
-# @app.route("/sol")
-# def sol():
-#     return render_template("sol.html")
-
 
 @app.route("/result", methods=["POST", "GET"])
 def result():
@@ -53,18 +146,17 @@ def result():
     exercise = int(request.form['Reg.Exercise(Y/N)'])
 
     form_array = np.array(
-        [[age, bmi, cycle, cycles, marriage, pregnant, abortions, waist,tsh,prl,vitd,rbs, weight, hairs, skin, hair,
+        [[age, bmi, cycle, cycles, marriage, pregnant, abortions, waist,
+          tsh, prl, vitd, rbs, weight, hairs, skin, hair,
           pimples, food, exercise]])
 
     output = loaded_model.predict(form_array)
     print(output)
     if output == 1:
         return render_template("pcos.html")
-
     else:
         return render_template("nopcos.html")
 
 
 if __name__ == "__main__":
-
     app.run(debug=True)
